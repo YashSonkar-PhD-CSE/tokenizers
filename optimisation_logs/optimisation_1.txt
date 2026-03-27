@@ -21,3 +21,7 @@ Phase breakdown (average per call):
 
 Profiling batch encode...
 Batch encode:          7907.62 ns (Total: 7 ms)
+## Optimization Iteration 1
+1. In extend_transformations_avx2 (both normalizers and pre_tokenizers), replaced loop-based bounds-checked Vec::push with out_ptr.write and set_len.
+2. In add_prefix_space logic, removed char decoding in .starts_with(' ') and replaced with direct byte comparison on .first() != Some(&b' ').
+3. In decode_chain, completely removed Vec-per-token instantiation via map / try_fold and replaced with pre-allocated buffer sum length, reducing allocations significantly.

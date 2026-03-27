@@ -84,6 +84,10 @@ unsafe fn extend_transformations_avx2(bytes: &[u8], transformations: &mut Vec<(c
     let mask_c0 = _mm256_set1_epi8(0b1100_0000_u8 as i8);
     let mask_80 = _mm256_set1_epi8(0b1000_0000_u8 as i8);
 
+    let start_len = transformations.len();
+    transformations.reserve_exact(len);
+    let mut out_ptr = transformations.as_mut_ptr().add(start_len);
+
     while i + 32 <= len {
         let ptr = bytes.as_ptr().add(i) as *const __m256i;
         let lane = _mm256_loadu_si256(ptr);
@@ -95,11 +99,14 @@ unsafe fn extend_transformations_avx2(bytes: &[u8], transformations: &mut Vec<(c
             let byte = *bytes.get_unchecked(i + offset);
             let mapped = *BYTES_CHAR.get_unchecked(byte as usize);
             let shift = ((continuation_mask >> offset) & 1) as isize;
-            transformations.push((mapped, shift));
+            out_ptr.add(offset).write((mapped, shift));
         }
 
         i += 32;
+        out_ptr = out_ptr.add(32);
     }
+    
+    transformations.set_len(start_len + i);
 
     if i < len {
         extend_transformations_scalar(&bytes[i..], transformations);
@@ -266,7 +273,7 @@ impl PreTokenizer for ByteLevel {
         pretokenized.split(|_, mut normalized| {
             // Measure prefix space handling
             let prefix_start = Instant::now();
-            if self.add_prefix_space && !normalized.get().starts_with(' ') {
+            if self.add_prefix_space && normalized.get().as_bytes().first() != Some(&b' ') {
                 normalized.prepend(" ");
             }
             prefix_time += prefix_start.elapsed().as_nanos();
@@ -313,20 +320,25 @@ impl PreTokenizer for ByteLevel {
 /// as String.
 impl Decoder for ByteLevel {
     fn decode_chain(&self, tokens: Vec<String>) -> Result<Vec<String>> {
-        let toks = tokens
-            .into_iter()
-            .flat_map(|t| {
-                t.chars()
-                    .try_fold(vec![], |mut acc, c| {
-                        CHAR_BYTES.get(&c).map(|b| {
-                            acc.push(*b);
-                            acc
-                        })
-                    })
-                    .unwrap_or_else(|| t.as_bytes().to_vec())
-            })
-            .collect::<Vec<u8>>();
-        Ok(vec![String::from_utf8_lossy(&toks).to_string()])
+        let mut toks = Vec::with_capacity(tokens.iter().map(|t| t.len()).sum());
+        for t in tokens {
+            let mut temp = Vec::with_capacity(t.len());
+            let mut is_mapped = true;
+            for c in t.chars() {
+                if let Some(&b) = CHAR_BYTES.get(&c) {
+                    temp.push(b);
+                } else {
+                    is_mapped = false;
+                    break;
+                }
+            }
+            if is_mapped {
+                toks.extend_from_slice(&temp);
+            } else {
+                toks.extend_from_slice(t.as_bytes());
+            }
+        }
+        Ok(vec![String::from_utf8_lossy(&toks).into_owned()])
     }
 }
 
